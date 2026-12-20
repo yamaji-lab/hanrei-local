@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
   - name: 判例の受付の決まり（投稿のしかた）
-    url: https://github.com/japanese-law-analysis/data_set
+    url: https://github.com/yamaji-lab/hanrei-local/blob/HEAD/contrib/README.md
     about: 投稿の決まりは contrib/README.md と CONTRIBUTING.md を見てください。裁判所サイトに載っている判決だけを受け付けます。
