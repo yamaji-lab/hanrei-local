@@ -1,0 +1,30 @@
+name: 言い換え（同じ意味の語）の追加
+description: 判決は古い言葉で書かれるので、今の言葉と昔の言葉の組を足す提案
+title: "[言い換え] "
+labels: ["synonym"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        相談内容・依頼者名・物件の住所・個人情報は書かないでください。個別の法律相談には答えません。
+  - type: input
+    id: word
+    attributes:
+      label: 基になる語
+      placeholder: 例 立ち退き
+    validations:
+      required: true
+  - type: textarea
+    id: pairs
+    attributes:
+      label: 同じ意味の語
+      description: 一行に一つ。判決で実際に使われている表記を優先
+    validations:
+      required: true
+  - type: textarea
+    id: basis
+    attributes:
+      label: 根拠（どの判決で使われているか）
+      description: 裁判所サイトの判決の URL を添えてください
+    validations:
+      required: true

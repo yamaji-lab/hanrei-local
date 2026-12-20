@@ -105,54 +105,121 @@ def _keys(s):
 
 
 def _texts(con, case_id):
-    r = con.execute("SELECT gist,holding,text_status FROM cases WHERE case_id=?", (case_id,)).fetchone()
-    return [x for x in (r[0], r[1], store.body_text(con, case_id) if r[2] == "full" else None) if x]
+    """引用を拾う対象（全文・裁判要旨・投稿の引用のどれかがある判決）の文。対象外は空（全体の作り直しと同じ条件）"""
+    r = con.execute("SELECT gist,holding,text_status,cited FROM cases WHERE case_id=?", (case_id,)).fetchone()
+    if r is None or not (r[2] == "full" or r[1] or r[3]):
+        return []
+    cited = json.loads(r[3]) if r[3] else []
+    return [x for x in (r[0], r[1], store.body_text(con, case_id) if r[2] == "full" else None, *cited) if x]
 
 
-_con = None
+def ckey(c):
+    """未解決の引用をまとめる鍵（番号→頁→日付の順で、あるもの）"""
+    return c["number"] or c["reporter"] or "日付 %s" % c["date"]
+
+
+_job_con = None
 
 
 def _job(arg):
-    global _con
+    global _job_con
     path, i = arg
-    if _con is None:
-        _con = sqlite3.connect("file:" + path.replace("\\", "/") + "?mode=ro", uri=True)
-    return i, [c for t in _texts(_con, i) for c in extract(t)]
+    if _job_con is None:
+        _job_con = sqlite3.connect("file:" + path.replace("\\", "/") + "?mode=ro", uri=True)
+    return i, [c for t in _texts(_job_con, i) for c in extract(t)]
 
 
 def edges(index, case_id, found):
-    """(引く側の行, 手元に無い引用の表記)"""
-    best, missing = {}, []
+    """(引く側の行, 手元に無い引用の一覧（鍵ごとに1件の辞書））"""
+    best, missing = {}, {}
     rank = list(HOW)
     for c in found:
         if c["number"] and c["number"] in index.orig[case_id]:
             continue
         hit, how = index.resolve(c)
         if hit is None:
-            if c["raw"] not in missing and (c["top"] or c["reporter"]):
-                missing.append(c["raw"])
+            if c["top"] or c["reporter"]:
+                missing.setdefault(ckey(c), c)
         elif hit != case_id and (index.date_of[hit][0] or "") <= (index.date_of[case_id][0] or "9") and (hit not in best or rank.index(how) < rank.index(best[hit][0])):
             best[hit] = (how, c["raw"])
-    return [(case_id, hit, how, raw) for hit, (how, raw) in best.items()], missing
+    return [(case_id, hit, how, raw) for hit, (how, raw) in best.items()], list(missing.values())
 
 
 def refresh(con, path, ids=None, workers=None):
-    """引用の表を作り直す（ids だけの時はその判決が引く分だけ）。path＝本文を読む DB のファイル"""
-    con.executescript(store.CITE_SCHEMA)
+    """引用の表を作り直す。ids を渡すと、その判決が引く分（と未解決の分）だけ作り直す。path＝本文を読む DB のファイル"""
+    for stmt in store.CITE_SCHEMA.split(";"):  # executescript は未確定の変更を先に確定してしまうので使わない
+        if stmt.strip():
+            con.execute(stmt)
     index = Index(con)
-    todo = [r[0] for r in con.execute("SELECT case_id FROM cases WHERE text_status='full' OR coalesce(holding,'')!=''")] if ids is None else list(ids)
+    todo = [r[0] for r in con.execute("SELECT case_id FROM cases WHERE text_status='full' OR coalesce(holding,'')!='' OR cited IS NOT NULL")] if ids is None else list(dict.fromkeys(ids))
     if len(todo) > 200:
         with Pool(workers or max(1, (os.cpu_count() or 4) - 4)) as pool:
             found = pool.map(_job, [(path, i) for i in todo], chunksize=64)
     else:
         found = [(i, [c for t in _texts(con, i) for c in extract(t)]) for i in todo]
-    rows = [e for i, cs in found for e in edges(index, i, cs)[0]]
+    links, miss = [], []
+    for i, cs in found:
+        lk, ms = edges(index, i, cs)
+        links += lk
+        miss += [(i, ckey(c), c["number"], c["reporter"], c["date"], c["raw"]) for c in ms]
     with con:
         if ids is None:
             con.execute("DELETE FROM case_cites")
+            con.execute("DELETE FROM case_missing")
         else:
             con.executemany("DELETE FROM case_cites WHERE case_id=?", [(i,) for i in todo])
-        con.executemany("INSERT INTO case_cites VALUES(?,?,?,?)", rows)
+            con.executemany("DELETE FROM case_missing WHERE case_id=?", [(i,) for i in todo])
+        con.executemany("INSERT INTO case_cites VALUES(?,?,?,?)", links)
+        con.executemany("INSERT OR REPLACE INTO case_missing VALUES(?,?,?,?,?,?)", miss)
         n = con.execute("SELECT COUNT(*) FROM case_cites").fetchone()[0]
         con.execute("INSERT OR REPLACE INTO meta VALUES('cites',?)", (json.dumps({"links": n}),))
     return n
+
+
+_REP_KEY = re.compile(r"(民集|刑集|集民|集刑)\d+巻\d+号\d+頁")
+
+
+def affected(con, case_id):
+    """1件を足した・穴埋めしたあとに、つながりを作り直すべき判決の ID（その判決自身を含む）。
+
+    その判決の番号・頁・日付で「未解決」だった引用を持つ判決と、同じ鍵の判決を既に引いている判決を集める（多めに取る）。
+    """
+    r = con.execute("SELECT case_number_key, citation_key, decided_on, court_level FROM cases WHERE case_id=?", (case_id,)).fetchone()
+    nums = _keys(r[0] or "")
+    reps = list(dict.fromkeys(m.group() for m in _REP_KEY.finditer(r[1] or "")))
+    day = r[2] if r[3] == "最高裁" and r[2] else None
+    ids = {case_id}
+    for col, vals in (("number", nums), ("reporter", reps), ("day", [day] if day else [])):
+        for v in vals:
+            ids |= {x for (x,) in con.execute("SELECT case_id FROM case_missing WHERE %s=?" % col, (v,))}
+    same = set()
+    for v in nums:
+        same |= {x for (x,) in con.execute("SELECT case_id FROM cases WHERE case_number_key=?", (v,))}
+    for v in reps:
+        same |= {x for (x,) in con.execute("SELECT case_id FROM cases WHERE instr(citation_key,?)>0", (v,))}
+    if day:
+        same |= {x for (x,) in con.execute("SELECT case_id FROM cases WHERE decided_on=? AND court_level='最高裁'", (day,))}
+    for cid in same:
+        ids |= {x for (x,) in con.execute("SELECT case_id FROM case_cites WHERE cited_id=?", (cid,))}
+    return sorted(ids)
+
+
+def wanted(con, limit=20):
+    """引かれているのに手元に無い判決（突き合わせられない引用）と、手元にあるが全文が無い判決を、引かれている数の多い順に。
+
+    件数は「その判決を引いている判決の数」。同じ判決でも番号で引かれた分と頁で引かれた分は別に数える（限界）。
+    """
+    items = []
+    for key, n, raw in con.execute("SELECT key, COUNT(*), MIN(raw) FROM case_missing GROUP BY key"):
+        items.append({"kind": "missing", "key": key, "raw": raw, "cited_by": n})
+    for cid, n in con.execute("SELECT x.cited_id, COUNT(*) FROM case_cites x JOIN cases c ON c.case_id=x.cited_id "
+                              "WHERE c.text_status!='full' GROUP BY x.cited_id"):
+        row = con.execute("SELECT court_name, decided_label, case_number, citation, text_status FROM cases WHERE case_id=?", (cid,)).fetchone()
+        items.append({"kind": "no_full_text", "case_id": cid, "court": row[0], "decided_label": row[1], "case_number": row[2],
+                      "citation": row[3], "text_status": row[4], "cited_by": n})
+    items.sort(key=lambda x: (-x["cited_by"], x["kind"], str(x.get("key", x.get("case_id")))))
+    out = items[:limit]
+    for it in out:
+        if it["kind"] == "missing":
+            it["citing_ids"] = [x for (x,) in con.execute("SELECT case_id FROM case_missing WHERE key=? ORDER BY case_id LIMIT 5", (it["key"],))]
+    return {"total": len(items), "limit": limit, "items": out}

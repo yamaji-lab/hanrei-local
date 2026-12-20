@@ -124,10 +124,24 @@ class Db(unittest.TestCase):
         self.assertFalse(search.verify(7, "転貸の語…末尾にある", self.con)["found"])         # 順が違えば認めない
         self.assertFalse(search.verify(7, "更新料の支払義務はない", self.con)["found"])
         self.assertIn("無い", search.verify(1195, "存在しない文です", self.con)["note"])       # 全文が無い時は断定しない
+        r = search.verify(1195, "材料置場と借地法", self.con)  # 要旨にだけある文は、判決文の引用として認めない
+        self.assertEqual((r["found"], r["in"], r["in_summary"]), (False, None, "gist"))
+        self.assertIn("判示事項", r["note"])
+        with self.assertRaises(search.QueryError):
+            search.verify(7, "あ" * (search.MAX_QUOTE + 1), self.con)
         for bad in ({"groups": ["借地"]}, {"groups": [[]]}, {"terms": ["借地"], "near": 100}, {"groups": [["借地"]], "min_groups": 2},
                     {"terms": ["借地"], "view": "x"}, {"terms": ["借地"], "tags": ["x"]}, {"terms": ["借地"], "area": ["民事"]}):
             with self.assertRaises(search.QueryError, msg=str(bad)):
                 s(**bad)
+
+    def test_verify_span(self):
+        body = "主文　本件上告を棄却する。解除は許されない。" + "ほかの事情について判断する。" * 60 + "特段の事情がある。"
+        store.insert(self.con, store.prepare([rec(60, contents=body)]))
+        r = search.verify(60, "解除は許されない…特段の事情がある", self.con)
+        self.assertTrue(r["found"])
+        self.assertGreater(r["span"], search.FAR)
+        self.assertIn("離れている", r["note"])
+        self.assertNotIn("note", search.verify(60, "本件上告を棄却する…解除は許されない", self.con))
 
     def test_bad_input(self):
         for p in ({}, {"not": ["無断"]}, {"terms": ["　"]}, {"terms": ["あ" * 101]}, {"foo": 1}, {"terms": ["a"], "limit": 999},
@@ -280,7 +294,9 @@ class Build(unittest.TestCase):
 
         def run(*args):
             return subprocess.run([sys.executable, "-X", "utf8", "-m", "hanrei_local", *args], cwd=ROOT, env=env, capture_output=True)
-        r = run("build", "--repo", self.src)
+        empty = os.path.join(self.d, "no-contrib")  # 投稿分の既定の場所（リポジトリの contrib/cases）に依らないよう、空の場所を渡す
+        os.makedirs(empty)
+        r = run("build", "--repo", self.src, "--contrib", empty)
         self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
         self.assertTrue(os.path.exists(os.path.join(home, "hanrei.db")))
         r = run("search", "借地")

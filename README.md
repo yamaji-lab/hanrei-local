@@ -10,8 +10,10 @@ A small offline tool that searches Japanese court judgments published on the cou
 - 語・言い換えの組・参照法条・年月日・裁判所・事件番号で判決を検索する（`search`）
 - 1件の要旨と全文を見る（`show`）、全文を区切って読む（`read`）、語が出る所だけ読む（`passages`）
 - 引用した文が判決に本当にあるかを確かめる（`verify`）
-- 判決が引く判例と、その判決を引く判決をたどる（`cites`）
+- 判決が引く判例と、その判決を引く判決をたどる（`cites`）。引かれているのに手元に無い判決の一覧（`cites --wanted`）
 - 収録の範囲と件数を見る（`stats`）
+- 判決を1件追加する（`add`）。投稿分の検査（`contrib check`）
+- AI から読み取り専用で使う MCP サーバー（`mcp`。任意。下の「MCP」を見てください）
 
 検索・表示・引用確認は、作った DB を読むだけで動きます。
 
@@ -38,7 +40,7 @@ A small offline tool that searches Japanese court judgments published on the cou
    python -m hanrei_local stats
    ```
 
-`pyproject.toml` には `hanrei-local` コマンドの設定も入れてありますが、この版では動作を確かめていません。`python -m hanrei_local` を使ってください。
+`pyproject.toml` には `hanrei-local` コマンドの設定も入れてあります（後述の「確認状況」を見てください）。`python -m hanrei_local` でも同じです。
 
 ## 使い方
 
@@ -52,12 +54,87 @@ python -m hanrei_local passages <ID> <語> [<語> ...]
 python -m hanrei_local read <ID> --offset 0 --length 8000
 python -m hanrei_local verify <ID> "引用する文"
 python -m hanrei_local cites <ID> [--missing]
+python -m hanrei_local cites --wanted --limit 10
+python -m hanrei_local contrib check contrib/cases
+python -m hanrei_local add 判決.json
+python -m hanrei_local mcp
 ```
 
 - `search` は既定で、知的財産の判決と刑事の判決を除きます。含めるには `--with-ip`・`--with-criminal` を付けます。除いた件数は結果の `left_out` と注意文に出ます。
 - `--json` と `--brief`（AI に渡す短い形）で機械的に読めます。
+- 投稿・手元の分（下の「投稿と手元の分」）を含む判決は、結果に「投稿・手元の分。裁判所の原本と照合すること」と出ます。
 - `build` は作り直した DB を検査してから今の DB と入れ替えます。検査に通らない時は今の DB のままで止まります。前の DB より判決や全文が減っていたら止まります。意図して減らす時だけ `--allow-shrink` を付けます。
 - 検索の結果に 0 件と出ても、それは「判例が無い」という意味ではありません。語を言い換えて引き直してください。
+
+## 投稿と手元の分
+
+元データに無い判決や、全文の無い判決に本文を足すための仕組みです。
+
+- **投稿分**: リポジトリの `contrib/cases/<case_id>.json`。受け付けの決まりは `contrib/README.md`、流れは `CONTRIBUTING.md`。裁判所サイトに載っている判決だけを受け付け、保守者が原本と照合してから入ります。
+- **手元の分**: `add` で入れた判決。`<置き場>/local/<case_id>.json` に保存され、次の `build` でも残ります。リポジトリには入りません。URL は無くてもかまいません（その時は裁判所の ID と重ならない番号が振られ、保存ファイルにも書き戻されます）。
+
+`build` は元データ → 投稿分 → 手元の分の順に重ねます。
+
+- 元データにある判決の欄は、空の欄だけ埋めます。元データの読める全文は上書きしません。
+- 読める本文が無い判決に、投稿・手元の本文を入れます。読める本文が既にある時は、先に入った物を残します。
+- 壊れた追加ファイルは飛ばし、理由を出します（build は止まりません）。
+- どの欄をどこから入れたかは、`record_source`（dataset・contrib・local）・`text_source`・`fills` に残ります。`show` や検索の結果にも出ます。
+
+`add` は、入れた結果が次の `build` の結果と同じになるように作ってあります（試験で確かめています）。ただし、同じ判決に食い違う投稿が二つあって、空欄の埋め方が違う時は、`build` はファイル名の順で、`add` は入れた順で決まります。その時は保守者が一方を外してください。
+
+判例DB の表の形を変えたため、前の版で作った DB は `build` で作り直す必要があります（`connect` が案内します）。
+
+## MCP
+
+`mcp` パッケージを入れると、AI から読み取り専用の道具として使えます。
+
+```
+# このリポジトリを clone した場所で（PyPI にはまだ出していません）
+pip install ".[mcp]"
+python -m hanrei_local mcp
+```
+
+stdio で起動します。道具は5つで、どれも読むだけです（`readOnlyHint` を付けています）。DB を作る・足す道具はありません。
+
+- `search_judgments`: 語・言い換えの組・near・参照法条・期間・裁判所の段で検索します（既定 10 件、最大 50 件）。
+- `read_passages`: 全文のうち、語がまとまって出る所だけを返します（既定の幅と件数は小さめです）。
+- `verify_quote`: 引用する文が判決にあるかを確かめます。
+- `get_citations`: その判決が引く判例と、その判決を引く判決（一覧は既定 20 件まで。総数は別に出ます）。
+- `get_coverage`: 収録の範囲と件数。
+
+エラー（DB が無い、入力が違う等）は、次に何をすればよいかの文で返します。
+
+**外への接続について**: この道具自体は外へ接続しません。ただし、AI（Claude・Codex など）から使うと、質問と検索結果はその AI の提供元に渡ります。個人の相談内容を検索語に入れないでください。
+
+設定例（Codex CLI は、同じ内容を起動時の `-c` で渡して検索と引用の照合が動くことを確かめました。ほかの2つは**未確認**です。書式は各製品の公式の説明で確かめてから使ってください）:
+
+```
+# Claude Code（未確認）
+claude mcp add hanrei-local -- python -m hanrei_local mcp
+```
+
+```json
+// Claude Desktop の設定ファイルの mcpServers（未確認）
+{ "mcpServers": { "hanrei-local": { "command": "python", "args": ["-m", "hanrei_local", "mcp"] } } }
+```
+
+```toml
+# Codex CLI の config.toml
+[mcp_servers.hanrei-local]
+command = "python"
+args = ["-m", "hanrei_local", "mcp"]
+```
+
+SDK のクライアントで stdio 起動して道具の一覧と呼び出しを確かめる試験は `tests/test_mcp.py` にあります（`mcp` が入っている時だけ動きます）。
+
+## 確認状況
+
+- 試験: `python -X utf8 -m unittest -v`（合成の判決だけを使う。mcp が無い環境では MCP の試験は skip）。
+- MCP: SDK（mcp 2.4.0）のクライアントで stdio 起動し、道具の一覧・読み取り指定・5つの呼び出し・DB が無い時の案内を確かめた。mcp の 2.2.0 では試していない。
+- 実データ（元データの版 a3fd1764352e の DB）で、5つの道具・`stats`・`cites --wanted` を実際に呼んだ。
+- `pip install ".[mcp]"` で入れて `hanrei-local` コマンドが動くことを、リポジトリの外の作業フォルダで確かめた。mcp を入れない環境で `mcp` を呼ぶと、入れ方を案内して終了コード1になることも確かめた。
+- Codex CLI（0.167.0-alpha.4.1）から接続し、`search_judgments` と `verify_quote` が呼ばれて答えが返ることを確かめた（設定は `-c` で渡した。config.toml に書く形は試していない）。
+- 未確認: Claude Code・Claude Desktop での接続（上の設定例）、PyPI からの入手、Python 3.12 以外。
 
 ## 元データと出典
 
@@ -70,10 +147,12 @@ python -m hanrei_local cites <ID> [--missing]
 - 収録は裁判所サイトに載った判決の一部です。ほかの判例集だけに載る判決は入っていません。
 - 0 件は、判例が無いという意味ではありません。
 - 最高裁の判決は多くが要旨だけで、全文が無いものがあります。要旨に基づく答えには、その旨を書いてください。
+- `verify` の `found: true` は、判決文の本文にあった時だけです。裁判要旨・判示事項にだけある文は `in_summary` に出ます。判決文の引用として使わないでください。
 - `verify` が通っても、引用の前に裁判所の原本を確かめてください。
 - 判例の変更・法改正は、この DB では分かりません。
 - 法的な助言ではありません。
 - 判決文には、当事者の氏名や住所などの個人情報が含まれることがあります。公開や転載の前に扱いを確かめてください。
+- 投稿分・手元の分は、裁判所の原本と照合していない物を含みます。照合したと言えるのは、原本を開いて確かめた物だけです。
 
 ## テスト
 
@@ -81,7 +160,7 @@ python -m hanrei_local cites <ID> [--missing]
 python -X utf8 -m unittest -v
 ```
 
-テストは合成の判決だけを使い、ネットワークに接続しません。`.github/workflows/test.yml` で Windows と Ubuntu で同じテストを回す設定があります。
+テストは合成の判決だけを使い、ネットワークに接続しません。`.github/workflows/test.yml` で Windows と Ubuntu で同じテストを回し、mcp を入れた環境で MCP の試験を、`contrib/cases` の検査を回す設定もあります。
 
 ## ライセンス
 

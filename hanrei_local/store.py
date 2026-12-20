@@ -6,10 +6,13 @@ import os
 import re
 import sqlite3
 import statistics
+import urllib.parse
 import zlib
 
 from . import norm
 
+SCHEMA_VERSION = 2  # 表の版。列を変えたら上げる（古い DB は build で作り直す）
+COURT_HOST = "www.courts.go.jp"
 HOME_ENV = "HANREI_LOCAL_HOME"  # 置き場（既定は ~/.hanrei-local）
 DB_ENV = "HANREI_DB"            # DB だけ別の場所に置く時に指定する
 CHUNK = 150_000   # 本文の1分割（元の文字数）。索引の語の列が大きくなりすぎない大きさ
@@ -32,6 +35,12 @@ CREATE TABLE cases(
   text_status TEXT NOT NULL CHECK(text_status IN ('full','broken','none')),
   text_len INTEGER NOT NULL DEFAULT 0,
   variants TEXT,                    -- 区分ごとに値が違った欄（JSON）
+  record_source TEXT NOT NULL DEFAULT 'dataset',  -- 行の出どころ（dataset・contrib＝投稿・local＝手元）
+  text_source TEXT,                 -- 本文の出どころ（読める本文が無い時は NULL）
+  text_file TEXT,                   -- 本文を入れた投稿・手元のファイル名
+  fills TEXT,                       -- 空欄を埋めた欄ごとの出どころ（JSON。元データだけの判決は NULL）
+  source_url TEXT,                  -- 投稿・手元の判決の URL（無ければ NULL）
+  cited TEXT,                       -- 投稿者が書いた引用判例（JSON 配列。無ければ NULL）
   updated_at TEXT NOT NULL
 );
 CREATE INDEX ix_cases_date ON cases(decided_on);
@@ -47,12 +56,57 @@ CREATE TABLE IF NOT EXISTS case_cites(
   case_id INTEGER NOT NULL, cited_id INTEGER NOT NULL, how TEXT NOT NULL CHECK(how IN ('number','reporter','date')),
   raw TEXT NOT NULL, PRIMARY KEY(case_id, cited_id)) WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS ix_case_cites_cited ON case_cites(cited_id, case_id);
+-- 判決文が引くが手元の判決と突き合わせられない物（cites --wanted の材料）。key＝番号・頁・日付のどれかの正規形
+CREATE TABLE IF NOT EXISTS case_missing(
+  case_id INTEGER NOT NULL, key TEXT NOT NULL, number TEXT, reporter TEXT, day TEXT, raw TEXT NOT NULL,
+  PRIMARY KEY(case_id, key)) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS ix_case_missing_key ON case_missing(key);
+CREATE INDEX IF NOT EXISTS ix_case_missing_number ON case_missing(number);
+CREATE INDEX IF NOT EXISTS ix_case_missing_reporter ON case_missing(reporter);
+CREATE INDEX IF NOT EXISTS ix_case_missing_day ON case_missing(day);
 """
 SCHEMA += CITE_SCHEMA
 
 ERA = {"Meiji": ("明治", 1867), "Taisho": ("大正", 1911), "Showa": ("昭和", 1925), "Heisei": ("平成", 1988), "Reiwa": ("令和", 2018)}
 ERA_JA = {v[0]: v[1] for v in ERA.values()}
 ERA_SHORT = {"明": "明治", "大": "大正", "昭": "昭和", "平": "平成", "令": "令和"}
+# 元号の始まり（改元の日）。decided_label を西暦から作るため
+ERA_START = (("令和", "2019-05-01"), ("平成", "1989-01-08"), ("昭和", "1926-12-25"), ("大正", "1912-07-30"), ("明治", "1868-01-25"))  # 新しい順
+
+
+def label_of(iso):
+    """西暦の日付から「昭和38年9月26日」の形の表記を作る（元データの表記と同じ形。改元の日で切る）"""
+    if not iso:
+        return None
+    for ja, start in ERA_START:
+        if iso >= start:
+            return "%s%d年%d月%d日" % (ja, int(iso[:4]) - int(start[:4]) + 1, int(iso[5:7]), int(iso[8:10]))
+    return None
+
+
+def court_id_of(url):
+    """裁判所サイトの判例ページの URL から判決の ID を取る。形が違う・別のホストなら None。
+
+    元データの詳細ページ（/app/hanrei_jp/detail3?id=）と PDF（/app/files/hanrei_jp/…/…_hanrei.pdf）と、
+    この道具が使う形（/hanrei/<ID>/…/index.html、/assets/hanrei/hanrei-pdf-<ID>.pdf）を受ける。
+    """
+    try:
+        u = urllib.parse.urlsplit(url or "")
+    except ValueError:
+        return None
+    if u.scheme != "https" or u.hostname != COURT_HOST or u.port is not None:
+        return None
+    path = u.path
+    if m := re.fullmatch(r"/hanrei/(\d+)/detail\d+/index\.html", path):
+        return int(m.group(1))
+    if m := re.fullmatch(r"/app/hanrei_jp/detail\d", path):
+        ids = urllib.parse.parse_qs(u.query).get("id", [])
+        return int(ids[0]) if len(ids) == 1 and ids[0].isdigit() else None
+    if m := re.fullmatch(r"/app/files/hanrei_jp/\d+/0*(\d+)_hanrei\.pdf", path):
+        return int(m.group(1))
+    if m := re.fullmatch(r"/assets/hanrei/hanrei-pdf-(\d+)\.pdf", path):
+        return int(m.group(1))
+    return None
 
 
 def home():
@@ -194,16 +248,28 @@ def meta_texts(row):
     return out
 
 
+def body_rows(body):
+    """本文の塊を圧縮した (順番, 圧縮後) の列"""
+    return [(s, zlib.compress(p.encode("utf-8"), 9)) for s, p in enumerate(chunks(body) if body else [])]
+
+
+def index_rows(row, body):
+    """行に整形済みの本文を当てた時の、索引の語（segs）と本文の塊（bodies）。row の text_status と text_len も決める。"""
+    row.update(text_status=body_status(body), text_len=len(body))
+    segs = [(k, s, norm.index_tokens(norm.normalize(t))) for k, s, t in meta_texts(row)]
+    if row["text_status"] == "full":
+        segs += [("body", s, norm.index_tokens(norm.normalize(p))) for s, p in enumerate(chunks(body))]
+    return segs, body_rows(body)
+
+
 def prepare(records):
     """判決1件を、DB に入れる行・索引の語・圧縮した本文にする（CPU だけ。並列で呼ぶ）。"""
     row, raw = merge(records)
-    body = clean_body(raw)
-    row.update(text_status=body_status(body), text_len=len(body))
-    segs = [(k, s, norm.index_tokens(norm.normalize(t))) for k, s, t in meta_texts(row)]
-    parts = chunks(body) if body else []
+    row.update(record_source="dataset", text_source=None, text_file=None, fills=None, source_url=None, cited=None)
+    segs, bodies = index_rows(row, clean_body(raw))
     if row["text_status"] == "full":
-        segs += [("body", s, norm.index_tokens(norm.normalize(p))) for s, p in enumerate(parts)]
-    return row, segs, [(s, zlib.compress(p.encode("utf-8"), 9)) for s, p in enumerate(parts)]
+        row["text_source"] = "dataset"
+    return row, segs, bodies
 
 
 def insert(con, prepared):
@@ -251,6 +317,9 @@ def connect(path=None, write=False):
     ver = con.execute("SELECT value FROM meta WHERE key='norm_version'").fetchone()
     if not ver or int(ver[0]) != norm.NORM_VERSION:
         raise RuntimeError("正規化の版が DB と違います。python -m hanrei_local build で作り直してください")
+    sch = con.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+    if not sch or int(sch[0]) != SCHEMA_VERSION:
+        raise RuntimeError("判例DB の形が今の版と違います（前の版で作られた DB）。python -m hanrei_local build で作り直してください")
     return con
 
 

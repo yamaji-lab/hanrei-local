@@ -1,0 +1,48 @@
+name: 出るはずの判決が出ない
+description: 検索で出るはずの判決が出ない時の報告（判決の追加依頼は「登録してほしい判例」へ）
+title: "[出ない] "
+labels: ["missing-judgment"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        相談内容・依頼者名・物件の住所・個人情報は書かないでください。個別の法律相談には答えません。
+        検索語は、判決の文から取った語だけを書いてください。
+  - type: input
+    id: court
+    attributes:
+      label: 裁判所・日付・事件番号
+      description: 出るはずの判決（分かる範囲で）
+      placeholder: 例 最高裁判所第一小法廷 1963年9月26日 昭和37(オ)1195
+    validations:
+      required: true
+  - type: input
+    id: url
+    attributes:
+      label: 裁判所サイトの URL
+      description: 判決の詳細ページ（https://www.courts.go.jp/ で始まる物）
+    validations:
+      required: true
+  - type: textarea
+    id: query
+    attributes:
+      label: 使った検索
+      description: コマンドか、検索語・組（言い換え）
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 出た結果・期待した結果
+    validations:
+      required: true
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 確認
+      options:
+        - label: 裁判所サイトに載っている判決だと確かめた
+          required: true
+        - label: 個人情報（当事者の氏名・住所など）を書いていない
+          required: true

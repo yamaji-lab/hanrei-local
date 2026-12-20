@@ -1,0 +1,68 @@
+name: 登録してほしい判例
+description: 裁判所サイトに載っている判決を、検査のうえ取り込んでほしい時（判決文本文と、その判決が引く判例もつける）
+title: "[判例の登録] "
+labels: ["request-judgment"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        相談内容・依頼者名・物件の住所・個人情報は書かないでください。個別の法律相談には答えません。
+        受け付けるのは、裁判所サイトに載っている判決だけです。載っていない判決、有料の判例データベースや判例雑誌の要旨・解説は受け付けません。
+        判決文が長い時は、この欄に全文を貼らず、contrib/cases/<case_id>.json の Pull Request で出してください（contrib/README.md）。
+  - type: input
+    id: court
+    attributes:
+      label: 裁判所
+      placeholder: 例 最高裁判所第一小法廷
+    validations:
+      required: true
+  - type: input
+    id: date
+    attributes:
+      label: 判決の日付
+      description: YYYY-MM-DD
+      placeholder: 例 1963-09-26
+    validations:
+      required: true
+  - type: input
+    id: number
+    attributes:
+      label: 事件番号
+      placeholder: 例 昭和37(オ)1195
+    validations:
+      required: true
+  - type: input
+    id: citation
+    attributes:
+      label: 出典（判例集の巻・号・頁）
+      description: 分かる場合（例 民集 第17巻8号1069頁）
+  - type: input
+    id: url
+    attributes:
+      label: 裁判所サイトの URL
+      description: 判決の詳細ページ（https://www.courts.go.jp/ で始まる物）。case_id はここから取ります
+    validations:
+      required: true
+  - type: textarea
+    id: body
+    attributes:
+      label: 判決文の本文
+      description: 短い判決だけ貼ってください。長い物は Pull Request（contrib/cases）で
+  - type: textarea
+    id: cited
+    attributes:
+      label: この判決が引いている判例
+      description: 判決文の中で引かれている判例（分かる範囲で。一行に一つ）
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: 確認
+      options:
+        - label: 裁判所サイトに載っている判決だと、URL を開いて確かめた
+          required: true
+        - label: 判示事項・裁判要旨・判決文の本文であり、有料の判例データベースや判例雑誌の要旨・解説を写していない
+          required: true
+        - label: 当事者の氏名・住所・電話番号など個人情報を書いていない（判決文に出ている物は、そのまま貼ってよい）
+          required: true
+        - label: 投稿された内容は CC0 として扱われることに同意する
+          required: true

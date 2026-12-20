@@ -12,7 +12,7 @@ import threading
 import time
 from multiprocessing import Pool
 
-from . import cites, norm, search, store
+from . import cites, contrib, norm, search, store
 
 TERMS = ["借地", "転貸", "材料置場", "借", "底地", "更新料", "借地法", "承諾料", "増改築", "地代増額", "連棟", "無断転貸", "よつて",
          "賃借権の譲渡", "信頼関係を破壊", "正当事由", "囲繞地", "瑕疵担保", "東京地方裁判所", "の"]
@@ -84,10 +84,11 @@ def replace_db(tmp, path, log, wait=60):
             time.sleep(wait)
 
 
-def build(path=None, repo=None, workers=None, log=print, allow_shrink=False):
+def build(path=None, repo=None, workers=None, log=print, allow_shrink=False, contrib_dir=None, local_dir=None):
     """元データから作り直す。検査に通った時だけ今の DB と入れ替える（通らなければ今の DB は変わらない）。
 
     前の DB より判決や全文が減る時は止める。allow_shrink=True（--allow-shrink）の時だけ入れ替える。
+    contrib_dir（投稿分）と local_dir（手元の分）は、指定した時だけ元データの後に重ねる（壊れた物は飛ばす）。
     """
     path = path or store.db_path()
     repo = repo or store.repo_path()
@@ -110,9 +111,21 @@ def build(path=None, repo=None, workers=None, log=print, allow_shrink=False):
                 store.insert(con, prepared)
                 if n % 10000 == 0:
                     log("  %d 件" % n)
+        added = collections.Counter()
+        for source, name, j in contrib.collect(contrib_dir, local_dir, log):
+            con.execute("SAVEPOINT one")
+            try:
+                added[contrib.apply(con, j, source, name)] += 1
+                con.execute("RELEASE one")
+            except Exception as e:  # 1件の食い違いで全体を止めない。その1件だけ戻す
+                con.execute("ROLLBACK TO one")
+                con.execute("RELEASE one")
+                log("【注意】%s を飛ばしました: %s" % (name, e))
+        if added:
+            log("投稿・手元の分を重ねました: 新規 %d 件・足した %d 件・変更なし %d 件" % (added["new"], added["filled"], added["same"]))
         con.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", [
-            ("norm_version", str(norm.NORM_VERSION)), ("dataset", "japanese-law-analysis/data_set (CC0)"),
-            ("dataset_rev", rev), ("dataset_files", str(n_files))])
+            ("norm_version", str(norm.NORM_VERSION)), ("schema", str(store.SCHEMA_VERSION)),
+            ("dataset", "japanese-law-analysis/data_set (CC0)"), ("dataset_rev", rev), ("dataset_files", str(n_files))])
         cov = store.refresh_coverage(con)
         con.commit()
         log("引用のつながりを作っています")
@@ -128,8 +141,8 @@ def build(path=None, repo=None, workers=None, log=print, allow_shrink=False):
         con.commit()
         shrink = compare(path, con) if os.path.exists(path) else []
         bad = []
-        if cov["cases"] != len(cases):
-            bad.append("件数が合いません: 元 %d / DB %d" % (len(cases), cov["cases"]))
+        if cov["cases"] != len(cases) + added["new"]:
+            bad.append("件数が合いません: 元 %d（重ねた新規 %d）/ DB %d" % (len(cases), added["new"], cov["cases"]))
         for t, cid in expect_ng(con):
             log("【注意】見本の判決が出ません: %s %d（元データの版が変わったか確かめる）" % (t, cid))
     finally:

@@ -22,9 +22,23 @@ PARAMS = {"terms", "any", "groups", "min_groups", "near", "view", "not", "in", "
 LEFT_OUT = (("知財", "ip", "instr(categories,'IPCase')>0"), ("刑事", "criminal", "coalesce(case_number_key,'') GLOB '*([ぁ-ん]*'"))
 
 
-def urls(case_id):
-    """(詳細ページ, PDF)。番号だけから決まる"""
-    return DETAIL_URL % case_id, PDF_URL % case_id
+def urls(row):
+    """(詳細ページ, PDF)。元データの判決は番号から決まる。投稿・手元の判決は取り込み時の URL（無ければ None）。"""
+    if row["record_source"] == "dataset":
+        return DETAIL_URL % row["case_id"], PDF_URL % row["case_id"]
+    return row["source_url"] or None, None
+
+
+def is_overlay(row):
+    """元データだけから来た判決でないか（投稿・手元の分を含む）"""
+    return row["record_source"] != "dataset" or row["text_source"] not in (None, "dataset") or bool(row["fills"])
+
+
+def _origin(row):
+    """出どころの注意文（投稿・手元の分だけ）。見る人が裁判所の原本と照合するため"""
+    if not is_overlay(row):
+        return None
+    return "投稿・手元の分を含む（record_source=%s・text_source=%s）。裁判所の原本と照合すること" % (row["record_source"], row["text_source"])
 
 
 def cite(row):
@@ -227,11 +241,14 @@ def _row_out(row):
         "citation": row["citation"], "categories": json.loads(row["categories"]),
         "gist": row["gist"], "holding": row["holding"], "ref_law": row["ref_law"],
         "text_status": row["text_status"], "text_len": row["text_len"],
-        "cite": cite(row), "detail_url": urls(row["case_id"])[0], "pdf_url": urls(row["case_id"])[1],
+        "cite": cite(row), "detail_url": urls(row)[0], "pdf_url": urls(row)[1],
+        "record_source": row["record_source"], "text_source": row["text_source"], "fills": json.loads(row["fills"]) if row["fills"] else None,
+        "origin": _origin(row),
     }
 
 
-BRIEF = ("case_id", "cite", "court_level", "case_name", "result", "text_status", "detail_url", "matched_in", "near", "snippets")
+BRIEF = ("case_id", "cite", "court_level", "case_name", "result", "text_status", "detail_url", "matched_in", "near", "snippets",
+         "record_source", "text_source", "fills", "origin")
 
 
 def _brief(hit):
@@ -267,6 +284,10 @@ def coverage(con):
     cov = json.loads(con.execute("SELECT value FROM meta WHERE key='coverage'").fetchone()[0])
     r = con.execute("SELECT COUNT(*),SUM(text_status='full') FROM cases WHERE court_level='最高裁'").fetchone()
     cov["supreme_cases"], cov["supreme_full_text"] = r[0], r[1]
+    cov["record_sources"] = dict(con.execute("SELECT record_source, COUNT(*) FROM cases GROUP BY record_source").fetchall())
+    cov["text_sources"] = dict(con.execute("SELECT COALESCE(text_source,'（読める本文なし）'), COUNT(*) FROM cases GROUP BY 1").fetchall())
+    cov["overlay"] = con.execute("SELECT COUNT(*) FROM cases WHERE record_source!='dataset' OR coalesce(text_source,'dataset')!='dataset' "
+                                 "OR fills IS NOT NULL").fetchone()[0]
     return cov
 
 
@@ -277,6 +298,9 @@ def _notes(total, cov, p):
         notes.append("%s より後の判決は入っていない。" % cov["latest"])
     notes.append("最高裁 %s件のうち全文があるのは %s件。残りは要旨だけを探している。"
                  % (format(cov["supreme_cases"], ","), format(cov["supreme_full_text"], ",")))
+    if cov.get("overlay"):
+        notes.append("投稿（contrib）・手元（local）の分を %s件含む。それらは裁判所の原本と照合すること（record_source・text_source・fills で見分ける）。"
+                     % format(cov["overlay"], ","))
     if total == 0:
         notes.insert(0, "0件は「判例が無い」という意味ではない。収録が無い・要旨に語が無いだけの可能性がある。term_counts で当たりの少ない語を見て、減らす・言い換える（suggest）。裁判所サイトの原本も確かめる。")
     return notes
@@ -439,7 +463,8 @@ def get_case(case_id, con=None, body=True):
             return None
         out = _row_out(row)
         out.update(orig_court=row["orig_court"], orig_case_number=row["orig_case_number"], orig_decided_on=row["orig_decided_on"],
-                   orig_result=row["orig_result"], variants=json.loads(row["variants"]) if row["variants"] else {})
+                   orig_result=row["orig_result"], variants=json.loads(row["variants"]) if row["variants"] else {},
+                   source_url=row["source_url"], text_file=row["text_file"])
         if body:
             out["body"] = store.body_text(con, row["case_id"]) if row["text_status"] == "full" else None
         return out
@@ -461,7 +486,7 @@ def cites(case_id, con=None):
             rows = con.execute("SELECT c.*,x.how,x.raw FROM case_cites x JOIN cases c ON c.case_id=x.%s WHERE x.%s=?" % (b, a), (row["case_id"],)).fetchall()
             rows.sort(key=lambda r: r["decided_on"] or "", reverse=True)
             rows.sort(key=lambda r: LEVEL_RANK[r["court_level"]])
-            out[key] = [dict(_line(r), how=r["how"], raw=r["raw"]) for r in rows]
+            out[key] = [dict(_line(r), how=r["how"], raw=r["raw"], cite=cite(r), detail_url=urls(r)[0]) for r in rows]
         out["notes"] = ["手元に全文がある判決の文だけから拾った。出ない＝引用されていない、ではない（最高裁の多くは要旨だけ）。",
                         "当事者が上告理由などで引いた物も混ざる。裁判所が引いたか・従ったか・区別したかは passages で前後を読む。",
                         "how が date の物は、日付だけで突き合わせた（その日の最高裁の判決が手元に1件の時）。別の判決のことがある。"]
@@ -530,22 +555,32 @@ def read_body(case_id, offset=0, length=8000, con=None):
             con.close()
 
 
+MAX_QUOTE = 2000  # 引用の照合に渡せる字数
+FAR = 400         # 省略の前後がこれより離れていたら注意を出す
+SUMMARY_NAME = {"holding": "裁判要旨", "gist": "判示事項"}
+
+
 def verify(case_id, quote, con=None):
     """引用した文が、その判決に本当にあるかを確かめる。AI の答えを人に見せる前に必ず通す。
 
-    「…」「（中略）」で区切った引用は、各部分が同じ文の中にその順で出る時だけ found。空白・全半角・旧字の違いは問わない。
+    found は判決文の本文にある時だけ true。裁判要旨・判示事項だけにある文は found=false のまま in_summary に欄の名を入れる
+    （要旨は裁判所が付けた別の文章で、判決文の引用にはならない）。「…」「（中略）」で区切った引用は、各部分が本文にその順で出れば
+    found とし、離れ具合を span（最初から最後までの字数）に返す。空白・全半角・旧字の違いは問わない。
     """
     own = con is None
     con = con or store.connect()
     try:
         row, text = _open_body(con, case_id)
+        if len(quote) > MAX_QUOTE:
+            raise QueryError("引用は%d字以内で渡してください" % MAX_QUOTE)
         parts = [norm.normalize(x) for x in re.split(r"…+|\.{3,}|・{3,}|[（(〔\[]?(?:中略|略)[）)〕\]]", quote)]
         parts = [x for x in parts if x]
         if not parts or max(len(x) for x in parts) < 4:
             raise QueryError("引用は4文字以上で渡してください")
-        out = {"case_id": row["case_id"], "cite": cite(row), "detail_url": urls(row["case_id"])[0], "found": False, "in": None, "offset": None}
+        out = {"case_id": row["case_id"], "cite": cite(row), "detail_url": urls(row)[0], "found": False, "in": None, "in_summary": None, "offset": None,
+               "record_source": row["record_source"], "text_source": row["text_source"], "origin": _origin(row)}
         variants = json.loads(row["variants"]) if row["variants"] else {}
-        for where, col in (("holding", "holding"), ("gist", "gist"), ("body", None)):
+        for where, col in (("body", None), ("holding", "holding"), ("gist", "gist")):
             for t in ([text] if col is None else [row[col]] + list(variants.get(col, {}).values())):
                 n, pos, first = norm.normalize(t or ""), 0, None
                 for x in parts:
@@ -554,9 +589,16 @@ def verify(case_id, quote, con=None):
                         break
                     first, pos = i if first is None else first, i + len(x)
                 else:
-                    out.update(found=True, **{"in": where})
                     if col is None:
-                        out["offset"] = norm.normalize_with_map(t)[1][first]
+                        out.update(found=True, offset=norm.normalize_with_map(t)[1][first], **{"in": where})
+                        if len(parts) > 1:
+                            out["span"] = pos - first
+                            if out["span"] > sum(map(len, parts)) + FAR:
+                                out["note"] = "省略の前後が本文で離れている。つなげて意味が変わらないか、前後を読んで確かめる"
+                        return out
+                    out["in_summary"] = where
+                    out["note"] = "%sにある文で、判決文の本文では確かめられない。引く時は「%s」と明記し、判決文の引用にしない" % (
+                        (SUMMARY_NAME[where],) * 2)
                     return out
         if row["text_status"] != "full":
             out["note"] = "手元に全文が無いので、要旨だけで確かめた。原本（detail_url）を見るまで「無い」とは言えない"

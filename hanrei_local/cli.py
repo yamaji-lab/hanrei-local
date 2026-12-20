@@ -13,14 +13,19 @@
   python -m hanrei_local verify 70124 "引用する文"       # 引用した文が本当にあるか
   python -m hanrei_local cites 76106                    # その判決が引く判例と、その判決を引く判決
   python -m hanrei_local stats                          # 収録の範囲と件数
+  python -m hanrei_local cites --wanted --limit 10      # 引かれているのに手元に無い・全文が無い判決（多い順）
+  python -m hanrei_local contrib check contrib/cases    # 投稿分の検査（DB は書かない。--local で手元の規則）
+  python -m hanrei_local add 判決.json                  # 1判決を検査して、手元の判例DB と <置き場>/local に入れる
+  python -m hanrei_local mcp                            # MCP サーバー（stdio・要 pip install "hanrei-local[mcp]"）
 
 search・show・passages・read・verify・cites・stats は外部へ接続しない。検索語も記録しない。
 """
 import argparse
 import json
+import os
 import sys
 
-from . import search, store
+from . import cites, contrib, search, store
 
 
 def id_arg(s):
@@ -58,7 +63,8 @@ def status_of(h):
 def line(h):
     head = "%s  %s %s  %s  %s" % (h["case_id"], h["court"] or "（裁判所名なし）", h["decided_label"], h["case_number"] or "", h["case_name"] or "")
     tail = "  ".join(x for x in (h["result"], h["citation"]) if x)
-    return head + ("\n   " + tail if tail else "") + "\n   【%s】 %s" % (status_of(h), h["detail_url"])
+    origin = "\n   ※ " + h["origin"] if h.get("origin") else ""
+    return head + ("\n   " + tail if tail else "") + "\n   【%s】 %s" % (status_of(h), h["detail_url"] or "（原本の URL は無い。裁判所の原本を探して照合すること）") + origin
 
 
 def cmd_search(a):
@@ -115,8 +121,23 @@ def cmd_cites(a):
             return print("引用のつながり %d 本" % cites_refresh(con))
         finally:
             con.close()
+    if a.wanted:
+        con = store.connect()
+        try:
+            w = cites.wanted(con, a.limit)
+        finally:
+            con.close()
+        if a.json:
+            return out(w)
+        print("引かれているのに手元に無い・全文が無い判決 %d 件のうち、引かれている数の多い順 %d 件" % (w["total"], len(w["items"])))
+        for it in w["items"]:
+            if it["kind"] == "missing":
+                print("%4d件  [手元に無い] %s  （引いている判決 ID の例: %s）" % (it["cited_by"], it["raw"], ", ".join(map(str, it["citing_ids"]))))
+            else:
+                print("%4d件  [全文が無い] ID %d %s %s %s（%s）" % (it["cited_by"], it["case_id"], it["court"], it["decided_label"] or "", it["case_number"] or "", it["text_status"]))
+        return print("\n※ 件数は、その判決を引いている判決の数。番号で引かれた分と頁で引かれた分は別に数える（同じ判決の二重計上の限界）。")
     if a.id is None:
-        sys.exit("エラー: 判決の ID を指定してください")
+        sys.exit("エラー: 判決の ID を指定してください（引かれている物の一覧は --wanted）")
     r = search.cites(a.id)
     if a.json:
         return out(r)
@@ -126,13 +147,12 @@ def cmd_cites(a):
         for h in r[key]:
             print(one_line(h) + ("  ※日付だけで一致" if h["how"] == "date" else ""))
     if a.missing:
-        from . import cites
         con = store.connect()
         try:
             miss = cites.edges(cites.Index(con), a.id, [c for t in cites._texts(con, a.id) for c in cites.extract(t)])[1]
         finally:
             con.close()
-        print("\n■引いているが手元で突き合わせられない物 %d件\n%s" % (len(miss), "\n".join(miss)))
+        print("\n■引いているが手元で突き合わせられない物 %d件\n%s" % (len(miss), "\n".join(c["raw"] for c in miss)))
     print("\n" + "\n".join("※ " + n for n in r["notes"]))
 
 
@@ -150,11 +170,80 @@ def cmd_stats(a):
         con.close()
 
 
+def default_contrib():
+    """投稿分の既定の場所（リポジトリの contrib/cases）。パッケージだけを入れた時は無いので None"""
+    d = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "contrib", "cases")
+    return d if os.path.isdir(d) else None
+
+
+def default_local():
+    d = os.path.join(store.home(), "local")
+    return d if os.path.isdir(d) else None
+
+
 def cmd_build(a):
     from . import build
-    cov = build.build(repo=a.repo, allow_shrink=a.allow_shrink, log=print)
+    if a.contrib and not os.path.isdir(a.contrib):
+        sys.exit("エラー: 投稿分の場所がありません（%s）" % a.contrib)
+    cov = build.build(repo=a.repo, allow_shrink=a.allow_shrink, log=print, contrib_dir=a.contrib or default_contrib(),
+                      local_dir=a.local or default_local())
     print("作りました: " + store.db_path())
     out(cov)
+
+
+def cmd_contrib_check(a):
+    files = []
+    for p in a.files:
+        if os.path.isdir(p):
+            files += [os.path.join(p, n) for n in sorted(os.listdir(p)) if n.endswith(".json")]
+        else:
+            files.append(p)
+    if not files:
+        return print("検査する投稿はありません")
+    con = None
+    if os.path.exists(store.db_path()):
+        try:
+            con = store.connect()
+        except RuntimeError as e:
+            print("【注意】%s（DB との重複は見ていない）" % e)
+    else:
+        print("【注意】判例DB が無いので、DB との重複は見ていない")
+    try:
+        res = contrib.check_files(files, "local" if a.local else "public", con)
+    finally:
+        if con is not None:
+            con.close()
+    bad = 0
+    for path, _, errs, warns in res:
+        bad += bool(errs)
+        print("%s  %s" % ("NG" if errs else "OK", path))
+        for e in errs:
+            print("   誤り: " + e)
+        for w in warns:
+            print("   警告: " + w)
+    print("%d件中 %d件に誤り" % (len(res), bad))
+    if bad:
+        sys.exit(1)
+
+
+def cmd_add(a):
+    try:
+        r = contrib.add(a.file)
+    except contrib.ContribError as e:
+        sys.exit("エラー: %s" % e)
+    print("ID %s: %s" % (r["case_id"], r["message"]))
+    print("保存先: " + r["path"])
+    print("次に確かめる: python -m hanrei_local show %s（出どころの注意が出る。裁判所の原本と照合すること）" % r["case_id"])
+
+
+def cmd_mcp(a):
+    try:
+        from . import mcp_server
+    except ImportError as e:
+        if (e.name or "").split(".")[0] != "mcp":
+            raise
+        sys.exit('エラー: mcp パッケージが入っていません。次で入れてください: pip install "hanrei-local[mcp]"')
+    mcp_server.run()
 
 
 def main(argv=None):
@@ -190,6 +279,8 @@ def main(argv=None):
     s.set_defaults(fn=cmd_search)
     s = sub.add_parser("cites", help="判決が引く判例と、その判決を引く判決（手元にある物どうし）")
     s.add_argument("id", type=int, nargs="?")
+    s.add_argument("--wanted", action="store_true", help="引かれているのに手元に無い・全文が無い判決を、引かれている数の多い順に出す")
+    s.add_argument("--limit", type=int, default=20, help="--wanted の件数（既定 20）")
     s.add_argument("--missing", action="store_true", help="引いているが手元に無い（突き合わせられない）物の表記も出す")
     s.add_argument("--rebuild", action="store_true", help="引用のつながりの表を作り直す（build の時は自動）")
     s.add_argument("--json", action="store_true")
@@ -217,12 +308,24 @@ def main(argv=None):
     sub.add_parser("stats", help="収録の範囲と件数（build の後に確かめる）").set_defaults(fn=cmd_stats)
     s = sub.add_parser("build", help="元データから DB を作り直す（検査に通った時だけ入れ替える）")
     s.add_argument("--repo", help="元データの bare リポジトリ（既定は <置き場>/data_set.git）")
+    s.add_argument("--contrib", help="投稿分の場所（既定はリポジトリの contrib/cases。無ければ重ねない）")
+    s.add_argument("--local", help="手元の分の場所（既定は <置き場>/local。無ければ重ねない）")
     s.add_argument("--allow-shrink", action="store_true", help="前の DB より判決や全文が減っていても入れ替える")
     s.set_defaults(fn=cmd_build)
+    s = sub.add_parser("contrib", help="投稿分（contrib/cases）の検査")
+    csub = s.add_subparsers(dest="contrib_cmd", required=True)
+    c = csub.add_parser("check", help="検査だけ（DB は書かない）。ファイルかフォルダを渡す。既定は投稿の規則、--local は手元の規則")
+    c.add_argument("files", nargs="+")
+    c.add_argument("--local", action="store_true")
+    c.set_defaults(fn=cmd_contrib_check)
+    s = sub.add_parser("add", help="1判決を検査して、判例DB と <置き場>/local に入れる（次の build でも残る）")
+    s.add_argument("file", help="判決1件の JSON")
+    s.set_defaults(fn=cmd_add)
+    sub.add_parser("mcp", help="MCP サーバー（stdio）。読み取りだけの道具5つ（要 hanrei-local[mcp]）").set_defaults(fn=cmd_mcp)
     a = ap.parse_args(argv)
     try:
         a.fn(a)
-    except (search.QueryError, FileNotFoundError, RuntimeError) as e:
+    except (search.QueryError, contrib.ContribError, FileNotFoundError, RuntimeError) as e:
         sys.exit("エラー: %s" % e)
 
 

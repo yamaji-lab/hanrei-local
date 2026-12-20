@@ -4,6 +4,9 @@ on:
   push:
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   unittest:
     runs-on: ${{ matrix.os }}
@@ -18,3 +21,25 @@ jobs:
           python-version: "3.12"
       - name: unittest
         run: python -X utf8 -m unittest -v
+
+  mcp:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: install with the mcp extra
+        run: python -m pip install ".[mcp]"
+      - name: mcp unittest
+        run: python -X utf8 -m unittest -v tests.test_mcp
+
+  contrib:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: check submitted judgments (contrib/cases)
+        run: python -X utf8 -m hanrei_local contrib check contrib/cases

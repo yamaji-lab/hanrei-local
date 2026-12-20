@@ -1,0 +1,26 @@
+name: 不具合
+description: 動かない・おかしい結果の報告
+title: "[不具合] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        相談内容・依頼者名・物件の住所・個人情報は書かないでください。検索語に個人の名前を入れないでください。
+  - type: textarea
+    id: what
+    attributes:
+      label: 起きたこと
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現の手順（コマンド）
+      render: text
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 環境（OS・Python のバージョン・パッケージの版）
