@@ -4,6 +4,7 @@
 元データのリポジトリには書き込まない（読むだけ）。作った DB は、検査に通った時だけ今の DB と入れ替える。
 """
 import collections
+import itertools
 import json
 import os
 import sqlite3
@@ -84,11 +85,12 @@ def replace_db(tmp, path, log, wait=60):
             time.sleep(wait)
 
 
-def build(path=None, repo=None, workers=None, log=print, allow_shrink=False, contrib_dir=None, local_dir=None):
+def build(path=None, repo=None, workers=None, log=print, allow_shrink=False, contrib_dir=None, local_dir=None, pack_dir=None):
     """元データから作り直す。検査に通った時だけ今の DB と入れ替える（通らなければ今の DB は変わらない）。
 
     前の DB より判決や全文が減る時は止める。allow_shrink=True（--allow-shrink）の時だけ入れ替える。
-    contrib_dir（投稿分）と local_dir（手元の分）は、指定した時だけ元データの後に重ねる（壊れた物は飛ばす）。
+    pack_dir（補充パック）・contrib_dir（投稿分）・local_dir（手元の分）は、指定した時だけ元データの後にこの順で重ねる
+    （誤りのある判決は飛ばす。途中で切れた補充パックは、欠けたまま作らないように止める）。
     """
     path = path or store.db_path()
     repo = repo or store.repo_path()
@@ -112,7 +114,7 @@ def build(path=None, repo=None, workers=None, log=print, allow_shrink=False, con
                 if n % 10000 == 0:
                     log("  %d 件" % n)
         added = collections.Counter()
-        for source, name, j in contrib.collect(contrib_dir, local_dir, log):
+        for source, name, j in itertools.chain(contrib.collect_packs(pack_dir, log), contrib.collect(contrib_dir, local_dir, log)):
             con.execute("SAVEPOINT one")
             try:
                 added[contrib.apply(con, j, source, name)] += 1
@@ -122,7 +124,7 @@ def build(path=None, repo=None, workers=None, log=print, allow_shrink=False, con
                 con.execute("RELEASE one")
                 log("【注意】%s を飛ばしました: %s" % (name, e))
         if added:
-            log("投稿・手元の分を重ねました: 新規 %d 件・足した %d 件・変更なし %d 件" % (added["new"], added["filled"], added["same"]))
+            log("補充パック・投稿・手元の分を重ねました: 新規 %d 件・足した %d 件・変更なし %d 件" % (added["new"], added["filled"], added["same"]))
         con.executemany("INSERT OR REPLACE INTO meta VALUES(?,?)", [
             ("norm_version", str(norm.NORM_VERSION)), ("schema", str(store.SCHEMA_VERSION)),
             ("dataset", "japanese-law-analysis/data_set (CC0)"), ("dataset_rev", rev), ("dataset_files", str(n_files))])

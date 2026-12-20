@@ -38,7 +38,7 @@ def _origin(row):
     """出どころの注意文（投稿・手元の分だけ）。見る人が裁判所の原本と照合するため"""
     if not is_overlay(row):
         return None
-    return "投稿・手元の分を含む（record_source=%s・text_source=%s）。裁判所の原本と照合すること" % (row["record_source"], row["text_source"])
+    return "補充パック・投稿・手元の分を含む（record_source=%s・text_source=%s）。裁判所の原本と照合すること" % (row["record_source"], row["text_source"])
 
 
 def cite(row):

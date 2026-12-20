@@ -73,7 +73,7 @@ python -m hanrei_local contrib check contrib/cases
 python -m hanrei_local add 判決.json
 ```
 
-手元の分は、検索結果で「投稿・手元の分。裁判所の原本と照合すること」と出ます。リポジトリには入りません。
+手元の分は、検索結果で「補充パック・投稿・手元の分を含む。裁判所の原本と照合すること」と出ます。リポジトリには入りません。
 
 ## ライセンス
 

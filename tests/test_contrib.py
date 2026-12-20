@@ -3,12 +3,14 @@
 
   python -X utf8 -m unittest -v tests.test_contrib
 """
+import gzip
 import json
 import os
 import shutil
 import sqlite3
 import tempfile
 import unittest
+from unittest import mock
 
 from hanrei_local import build, cites, contrib, norm, search, store
 from tests.test_unit import git, rec
@@ -310,6 +312,51 @@ class Build(Base):
         con = store.connect(db)
         self.assertEqual(search.get_case(9001, con)["record_source"], "local")
         con.close()
+
+    def write_pack(self, items, name="a.jsonl.gz", cut=0):
+        d = os.path.join(self.home, "packs")
+        os.makedirs(d, exist_ok=True)
+        raw = gzip.compress("".join((x if isinstance(x, str) else json.dumps(x, ensure_ascii=False)) + "\n" for x in items).encode())
+        with open(os.path.join(d, name), "wb") as f:
+            f.write(raw[:-cut] if cut else raw)
+        return d
+
+    def test_pack_order_and_bad_lines(self):
+        self.commit([rec(1, contents=BODY), rec(2)])
+        packs = self.write_pack([judgment(1), judgment(2), judgment(3), "{壊れた行", "{壊れた行", judgment(3), judgment(4, source_url=URL % 9),
+                                 judgment(5), judgment(2, decided_on="1970-01-01")])
+        self.write_contrib(judgment(5, body=BODY_CITES, case_name="投稿の事件名"))
+        logs = []
+        db = os.path.join(self.home, "p.db")
+        build.build(db, self.src, workers=1, log=logs.append, contrib_dir=os.path.join(self.d, "contrib"), pack_dir=packs)
+        con = store.connect(db)
+        try:
+            got = {r["case_id"]: r for r in con.execute("SELECT * FROM cases")}
+        finally:
+            con.close()
+        self.assertEqual(sorted(got), [1, 2, 3, 5])
+        self.assertEqual([got[i]["text_source"] for i in (1, 2, 3, 5)], ["dataset", "pack", "pack", "pack"])  # 元データの全文は残り、先に入った物が勝つ
+        self.assertEqual((got[3]["record_source"], got[5]["case_name"]), ("pack", "投稿の事件名"))
+        for n in (4, 5, 6, 7, 9):
+            self.assertTrue(any("a.jsonl.gz の %d行目" % n in x for x in logs), n)
+
+    def test_cut_pack_stops_build_and_keeps_db(self):
+        self.commit([rec(1, contents=BODY)])
+        db = os.path.join(self.home, "p.db")
+        build.build(db, self.src, workers=1, log=self.quiet)
+        with open(db, "rb") as f:
+            before = f.read()
+        packs = self.write_pack([judgment(i, gist="要旨%d" % i) for i in range(2, 40)], cut=12)
+        with self.assertRaises(contrib.ContribError):
+            build.build(db, self.src, workers=1, log=self.quiet, pack_dir=packs)
+        with open(db, "rb") as f:
+            self.assertEqual(f.read(), before)
+
+    def test_pack_size_limits(self):
+        path = os.path.join(self.write_pack([judgment(1), judgment(2)]), "a.jsonl.gz")
+        for name, size in (("MAX_FILE", 500), ("MAX_PACK", 1500)):
+            with mock.patch.object(contrib, name, size), self.assertRaises(contrib.ContribError):
+                list(contrib.read_pack(path))
 
     def test_schema_mismatch_asks_for_rebuild(self):
         self.commit([rec(1195, gist="材料置場と借地法")])

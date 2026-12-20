@@ -6,9 +6,11 @@
 """
 import collections
 import datetime
+import gzip
 import json
 import os
 import re
+import zlib
 
 from . import cites, norm, store
 
@@ -21,9 +23,11 @@ FILL_FIELDS = ("case_name", "citation", "gist", "holding", "ref_law", "cited")  
 SIZE = {"case_name": 300, "citation": 300, "court_name": 100, "case_number": 100, "source_url": 500,
         "gist": 20000, "holding": 20000, "ref_law": 5000, "body": 1000000}
 MAX_FILE = 5000000  # 1ファイルのバイト数の上限
+MAX_PACK = 4 * 1000 ** 3  # 補充パック1つを展開したバイト数の上限
 MAX_CITED = 300     # 引用の一覧の数と、1件の字数
 AUTO_BASE = 1000000000  # 手元の判決に振る ID の帯（裁判所の ID はこれより小さい）
-RANK = {"dataset": 0, "contrib": 1, "local": 2}
+RANK = {"dataset": 0, "pack": 1, "contrib": 2, "local": 3}
+PACK_EXT = ".jsonl.gz"  # 補充パック（1行＝1判決。まとめて配る分）
 PHONE = re.compile(r"0\d{1,4}[-−‐－ー]\d{1,4}[-−‐－ー]\d{3,4}")
 MAIL = re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+")
 ADDR = re.compile(r"[都道府県][^\s、。]{1,12}?[市区郡町村][^\s、。]{0,20}?[0-9０-９]+")
@@ -44,7 +48,11 @@ def read_obj(path):
     if os.path.getsize(path) > MAX_FILE:
         raise ContribError("ファイルが大きすぎます（上限 %d バイト）" % MAX_FILE)
     with open(path, "rb") as f:
-        raw = f.read()
+        return parse(f.read())
+
+
+def parse(raw):
+    """1判決分のバイト列を JSON にする。壊れていれば ContribError"""
     try:
         obj = json.loads(raw.decode("utf-8-sig"))
         json.dumps(obj, ensure_ascii=False).encode("utf-8")  # 対になっていないサロゲートは DB に入らないので、ここで断る
@@ -198,6 +206,50 @@ def check_files(paths, mode="public", con=None):
         if "case_id" in r[1] and count[r[1]["case_id"]] > 1:
             r[2].append("同じ ID（%d）のファイルが他にもあります" % r[1]["case_id"])
     return res
+
+
+def read_pack(path):
+    """補充パック（gzip の JSONL）を1行ずつ、投稿と同じ規則で検査する。(行番号, 判決, 誤り, 警告) を返す。
+
+    途中で壊れている時は ContribError。1行の長さに上限があるので、膨らむ gzip でもメモリを使い切らない。
+    """
+    seen = set()
+    try:
+        with gzip.open(path, "rb") as f:
+            n = total = 0
+            while line := f.readline(MAX_FILE + 1):
+                n += 1
+                total += len(line)
+                if len(line) > MAX_FILE:
+                    raise ContribError("%d行目が大きすぎます（上限 %d バイト）" % (n, MAX_FILE))
+                if total > MAX_PACK:
+                    raise ContribError("補充パックが大きすぎます（展開後の上限 %d バイト）" % MAX_PACK)
+                if not line.strip():
+                    continue
+                try:
+                    j, errs, warns = check(parse(line), "public")
+                except ContribError as e:
+                    j, errs, warns = {}, [str(e)], []
+                cid = j.get("case_id")
+                if cid is not None and cid in seen:
+                    errs.append("同じ ID（%d）がパックの中に2つあります" % cid)
+                elif cid is not None:
+                    seen.add(cid)
+                yield n, j, errs, warns
+    except (OSError, EOFError, zlib.error) as e:
+        raise ContribError("補充パックを読めません（%s）。取り直してください" % e)
+
+
+def collect_packs(pack_dir, log=print):
+    """build 用。置き場の補充パックを名前の順に読み、(pack, ファイル名, 判決) を1件ずつ返す。誤りのある行は飛ばす。"""
+    for name in sorted(os.listdir(pack_dir)) if pack_dir and os.path.isdir(pack_dir) else ():
+        if not name.endswith(PACK_EXT):
+            continue
+        for n, j, errs, _ in read_pack(os.path.join(pack_dir, name)):
+            if errs:
+                log("【注意】%s の %d行目を飛ばしました: %s" % (name, n, "・".join(errs)))
+            else:
+                yield "pack", name, j
 
 
 def collect(contrib_dir=None, local_dir=None, log=print):

@@ -35,11 +35,11 @@ CREATE TABLE cases(
   text_status TEXT NOT NULL CHECK(text_status IN ('full','broken','none')),
   text_len INTEGER NOT NULL DEFAULT 0,
   variants TEXT,                    -- 区分ごとに値が違った欄（JSON）
-  record_source TEXT NOT NULL DEFAULT 'dataset',  -- 行の出どころ（dataset・contrib＝投稿・local＝手元）
+  record_source TEXT NOT NULL DEFAULT 'dataset',  -- 行の出どころ（dataset・pack＝補充パック・contrib＝投稿・local＝手元）
   text_source TEXT,                 -- 本文の出どころ（読める本文が無い時は NULL）
-  text_file TEXT,                   -- 本文を入れた投稿・手元のファイル名
+  text_file TEXT,                   -- 本文を入れたパック・投稿・手元のファイル名
   fills TEXT,                       -- 空欄を埋めた欄ごとの出どころ（JSON。元データだけの判決は NULL）
-  source_url TEXT,                  -- 投稿・手元の判決の URL（無ければ NULL）
+  source_url TEXT,                  -- パック・投稿・手元の判決の URL（無ければ NULL）
   cited TEXT,                       -- 投稿者が書いた引用判例（JSON 配列。無ければ NULL）
   updated_at TEXT NOT NULL
 );

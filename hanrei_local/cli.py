@@ -176,6 +176,12 @@ def default_contrib():
     return d if os.path.isdir(d) else None
 
 
+def default_packs():
+    """補充パックの既定の場所（<置き場>/packs）。無ければ None"""
+    d = os.path.join(store.home(), "packs")
+    return d if os.path.isdir(d) else None
+
+
 def default_local():
     d = os.path.join(store.home(), "local")
     return d if os.path.isdir(d) else None
@@ -185,13 +191,41 @@ def cmd_build(a):
     from . import build
     if a.contrib and not os.path.isdir(a.contrib):
         sys.exit("エラー: 投稿分の場所がありません（%s）" % a.contrib)
+    if a.packs and not os.path.isdir(a.packs):
+        sys.exit("エラー: 補充パックの場所がありません（%s）" % a.packs)
     cov = build.build(repo=a.repo, allow_shrink=a.allow_shrink, log=print, contrib_dir=a.contrib or default_contrib(),
-                      local_dir=a.local or default_local())
+                      local_dir=a.local or default_local(), pack_dir=a.packs or default_packs())
     print("作りました: " + store.db_path())
     out(cov)
 
 
+def check_packs(paths):
+    """補充パックの検査。誤りのある行だけを出し、誤りの数を返す"""
+    bad = 0
+    for p in paths:
+        n = ng = 0
+        try:
+            for line, j, errs, _ in contrib.read_pack(p):
+                n += 1
+                if errs:
+                    ng += 1
+                    print("NG  %s %d行目: %s" % (p, line, "・".join(errs)))
+        except contrib.ContribError as e:
+            ng += 1
+            print("NG  %s: %s" % (p, e))
+        print("補充パック %s: %d件中 %d件に誤り" % (p, n, ng))
+        bad += ng
+    return bad
+
+
 def cmd_contrib_check(a):
+    packs = [p for p in a.files if p.endswith(contrib.PACK_EXT)]
+    if packs:
+        if check_packs(packs):
+            sys.exit(1)
+        a.files = [p for p in a.files if p not in packs]
+        if not a.files:
+            return
     files = []
     for p in a.files:
         if os.path.isdir(p):
@@ -308,6 +342,7 @@ def main(argv=None):
     sub.add_parser("stats", help="収録の範囲と件数（build の後に確かめる）").set_defaults(fn=cmd_stats)
     s = sub.add_parser("build", help="元データから DB を作り直す（検査に通った時だけ入れ替える）")
     s.add_argument("--repo", help="元データの bare リポジトリ（既定は <置き場>/data_set.git）")
+    s.add_argument("--packs", help="補充パック（*.jsonl.gz）の場所（既定は <置き場>/packs。無ければ重ねない）")
     s.add_argument("--contrib", help="投稿分の場所（既定はリポジトリの contrib/cases。無ければ重ねない）")
     s.add_argument("--local", help="手元の分の場所（既定は <置き場>/local。無ければ重ねない）")
     s.add_argument("--allow-shrink", action="store_true", help="前の DB より判決や全文が減っていても入れ替える")
