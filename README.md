@@ -121,10 +121,10 @@ stdio で起動します。道具は5つで、どれも読むだけです（`rea
 
 **外への接続について**: この道具自体は外へ接続しません。ただし、AI（Claude・Codex など）から使うと、質問と検索結果はその AI の提供元に渡ります。個人の相談内容を検索語に入れないでください。
 
-設定例（Codex CLI は、同じ内容を起動時の `-c` で渡して検索と引用の照合が動くことを確かめました。ほかの2つは**未確認**です。書式は各製品の公式の説明で確かめてから使ってください）:
+設定例（Claude Code は `claude mcp add` で登録し、`claude mcp get` で接続済みと出ることを確かめました。Codex CLI は、同じ内容を起動時の `-c` で渡して、検索・本文の抜き出し・引用の照合が動くことを確かめました。Claude Desktop は**未確認**です。書式は各製品の公式の説明で確かめてから使ってください）:
 
 ```
-# Claude Code（未確認）
+# Claude Code（置き場を変えた時は、名前の後に -e HANREI_LOCAL_HOME=<置き場> を足す）
 claude mcp add hanrei-local -- python -m hanrei_local mcp
 ```
 
@@ -140,6 +140,15 @@ command = "python"
 args = ["-m", "hanrei_local", "mcp"]
 ```
 
+AI への頼み方の例と、実際の動き（補充パックを重ねた DB・Codex CLI で確かめた物）:
+
+```
+2024年6月以降の建物収去土地明渡の判決を探し、1件選んで要点を2行で。
+本文から一文を取り、verify_quote で確かめた結果も書いて。
+```
+
+AI は `search_judgments` → `read_passages` → `verify_quote` の順に呼びました。東京地裁 令和6年11月21日（令和5(ワ)28824）を選び、本文の一文が判決にあること（`found: true`）を確かめたうえで、補充パックの判決なので裁判所の原本と照合するよう書き添えました。
+
 SDK のクライアントで stdio 起動して道具の一覧と呼び出しを確かめる試験は `tests/test_mcp.py` にあります（`mcp` が入っている時だけ動きます）。
 
 ## 確認状況
@@ -147,6 +156,7 @@ SDK のクライアントで stdio 起動して道具の一覧と呼び出しを
 - 試験: `python -X utf8 -m unittest -v`（合成の判決だけを使う。mcp が無い環境では MCP の試験は skip）。
 - MCP: SDK（mcp 2.4.0）のクライアントで stdio 起動し、道具の一覧・読み取り指定・5つの呼び出し・DB が無い時の案内を確かめた。mcp の 2.2.0 では試していない。
 - 実データ（元データの版 a3fd1764352e の DB）で、5つの道具・`stats`・`cites --wanted` を実際に呼んだ。
+- 補充パックを重ねた DB で、Claude Code（2.1.332）からの接続と、Codex CLI（0.172.0）からの検索・抜き出し・引用の照合を確かめた（2026-12-22）。
 - `pip install ".[mcp]"` で入れて `hanrei-local` コマンドが動くことを、リポジトリの外の作業フォルダで確かめた。mcp を入れない環境で `mcp` を呼ぶと、入れ方を案内して終了コード1になることも確かめた。
 - Codex CLI（0.167.0-alpha.4.1）から接続し、`search_judgments` と `verify_quote` が呼ばれて答えが返ることを確かめた（設定は `-c` で渡した。config.toml に書く形は試していない）。
 - 未確認: Claude Code・Claude Desktop での接続（上の設定例）、PyPI からの入手、Python 3.12 以外。
