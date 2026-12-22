@@ -299,7 +299,7 @@ def _notes(total, cov, p):
     notes.append("最高裁 %s件のうち全文があるのは %s件。残りは要旨だけを探している。"
                  % (format(cov["supreme_cases"], ","), format(cov["supreme_full_text"], ",")))
     if cov.get("overlay"):
-        notes.append("投稿（contrib）・手元（local）の分を %s件含む。それらは裁判所の原本と照合すること（record_source・text_source・fills で見分ける）。"
+        notes.append("補充パック（pack）・投稿（contrib）・手元（local）の分を %s件含む。それらは裁判所の原本と照合すること（record_source・text_source・fills で見分ける）。"
                      % format(cov["overlay"], ","))
     if total == 0:
         notes.insert(0, "0件は「判例が無い」という意味ではない。収録が無い・要旨に語が無いだけの可能性がある。term_counts で当たりの少ない語を見て、減らす・言い換える（suggest）。裁判所サイトの原本も確かめる。")
